@@ -1,0 +1,145 @@
+<!doctype html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Гучні перегони</title><style>
+*{box-sizing:border-box;margin:0}body{background:#0d0b1f;color:#fff;font-family:system-ui,sans-serif;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;text-align:center}
+h1{color:#ff3b53;text-transform:uppercase}input,button{font:700 20px system-ui;width:100%;max-width:320px;padding:16px;border-radius:12px;border:0;text-align:center}
+button{background:#ffd21f;color:#111}#status{font-size:34px;font-weight:900}
+.meter{width:100%;max-width:320px;height:28px;background:#2b2850;border-radius:14px;overflow:hidden}#lvl{height:100%;width:0;background:#4ade80}
+[hidden]{display:none!important}
+#cars{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;width:100%;max-width:320px}
+#paints{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;width:100%;max-width:320px}
+#cars label,#paints label{border:3px solid #2b2850;border-radius:12px;cursor:pointer}#cars label{padding:5px;font-size:13px}
+#paints label{aspect-ratio:1;display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:900;color:#fff;text-shadow:0 0 4px #000}
+#cars label:has(:checked),#paints label:has(:checked){border-color:#ffd21f;box-shadow:0 0 0 2px #ffd21f}
+label:has(:disabled){opacity:.3;cursor:default}
+#cars input,#paints input{position:absolute;opacity:0;width:1px;height:1px}#cars svg,#mycar svg{width:100%;display:block}
+#mycar{width:100%;max-width:280px}
+</style></head><body>
+<h1>Гучні перегони</h1>
+<form id="join" style="display:contents">
+ <input id="name" maxlength="12" placeholder="Ваше ім’я" autocomplete="off" required>
+ <p>Виберіть модель:</p>
+ <div id="cars"></div>
+ <p>Виберіть колір:</p>
+ <div id="paints"></div>
+ <button>Увімкнути мікрофон і грати</button>
+</form>
+<div id="mycar" hidden></div>
+<div id="status"></div>
+<div class="meter" id="meter" hidden><div id="lvl"></div></div>
+<p id="hint">Мікрофон потрібен лише для вимірювання гучності. Звук не записується і нікуди не надсилається.</p>
+<script src="/cars.js"></script><script>
+const $ = id => document.getElementById(id);
+let id = null, es = null, audio, analyser, buf, floor = -50, level = 0, busy = false, phase = '';
+let car = 0, paint = 0, taken = new Set(), prev = '';
+try { $('name').value = localStorage.getItem('name') || ''; prev = sessionStorage.getItem('id') || ''; } catch {}
+const busyCar = (c, p) => taken.has(c + '-' + p);
+// кнопки створюються один раз і потім лише оновлюються, щоб натискання не "губилось"
+function option(box, group, pick, title) {
+  const label = document.createElement('label'), radio = document.createElement('input');
+  radio.type = 'radio'; radio.name = group; radio.onchange = () => { pick(); drawCars(); };
+  label.title = title; label.append(radio); $(box).append(label); return label;
+}
+const carBtns = CARS.map((c, i) => { const l = option('cars', 'car', () => car = i, c.title); l.append(carSVG(i, 0, ''), c.title); return l; });
+const paintBtns = PAINTS.map(([title, hex], i) => {
+  const l = option('paints', 'paint', () => paint = i, title); l.style.background = hex;
+  l.append(document.createElement('span')); return l;
+});
+function drawCars() {
+  // якщо вибрану комбінацію зайняли - перемикаємось на вільну
+  if (busyCar(car, paint)) {
+    const free = [];
+    CARS.forEach((_, c) => PAINTS.forEach((_, p) => busyCar(c, p) || free.push([c, p])));
+    const next = free.find(f => f[0] === car) || free[0];
+    if (next) [car, paint] = next;
+  }
+  carBtns.forEach((l, i) => {
+    l.firstChild.checked = i === car;
+    l.firstChild.disabled = PAINTS.every((_, p) => busyCar(i, p));
+    l.querySelector('svg path').setAttribute('fill', PAINTS[paint][1]);
+  });
+  paintBtns.forEach((l, i) => {
+    l.firstChild.checked = i === paint;
+    l.firstChild.disabled = busyCar(car, i);
+    l.lastChild.textContent = busyCar(car, i) ? '✕' : '';
+  });
+}
+async function loadTaken() {
+  if (id) return;
+  try {
+    const list = await (await fetch('/taken?id=' + encodeURIComponent(prev), { cache: 'no-store' })).json();
+    const next = new Set(list.filter(t => !t.me).map(t => t.car + '-' + t.paint));
+    if ([...next].join() !== [...taken].join()) { taken = next; drawCars(); }
+  } catch {}
+}
+drawCars(); loadTaken(); setInterval(loadTaken, 1500);
+
+async function mic() {
+  if (!navigator.mediaDevices) throw new Error('Мікрофон працює тільки за адресою https://');
+  if (analyser) return audio.resume();
+  audio = new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume();
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  analyser = audio.createAnalyser(); analyser.fftSize = 2048; buf = new Float32Array(analyser.fftSize);
+  audio.createMediaStreamSource(stream).connect(analyser);
+}
+function measure() {
+  analyser.getFloatTimeDomainData(buf);
+  let sum = 0; for (const v of buf) sum += v * v;
+  const db = 10 * Math.log10(sum / buf.length + 1e-10);
+  // тихіше за поріг = 0, гучний крик (-6 дБ) = 1
+  // фоновий шум: вниз підлаштовуємось швидко, вгору повільно, щоб крик не став "тишею"
+  if (phase !== 'racing') floor += (db - floor) * (db < floor ? .2 : .01);
+  const min = Math.min(-18, Math.max(-35, floor + 10)); // у гучному залі поріг вищий
+  return Math.min(1, Math.max(0, (db - min) / (-6 - min)));
+}
+setInterval(async () => {
+  if (!analyser || !id) return;
+  level = measure(); $('lvl').style.width = level * 100 + '%';
+  if (phase !== 'racing' || busy) return;
+  busy = true;
+  try { await fetch('/level', { method: 'POST', body: JSON.stringify({ id, level }),
+    signal: AbortSignal.timeout ? AbortSignal.timeout(2000) : undefined }); } catch {} // не чекати вічно на поганому зв'язку
+  busy = false;
+}, 120);
+
+function show(joined) { $('join').style.display = joined ? 'none' : 'contents'; $('meter').hidden = !joined; $('mycar').hidden = !joined; }
+function connect() {
+  es = new EventSource('/events?id=' + id);
+  es.onmessage = e => {
+    const s = JSON.parse(e.data); phase = s.phase;
+    $('status').style.color = '#fff';
+    $('status').textContent = !s.active ? 'Цей заїзд ви дивитесь' :
+      s.phase === 'lobby' ? s.name + ', ви в грі!' :
+      s.phase === 'countdown' ? s.count :
+      s.phase === 'racing' ? 'КРИЧІТЬ! ' + Math.round(s.pos * 100) + '%' :
+      s.rank <= 3 && s.pos > 0 ? `${['🥇', '🥈', '🥉'][s.rank - 1]} ${s.rank} місце! Встаньте й покажіть екран` : `Ваше місце: ${s.rank} з ${s.total}`;
+  };
+  // сервер не знає нас (перезапуск або очищення) - пропонуємо зайти знову
+  es.onerror = () => { if (es.readyState === 2) { id = null; show(false); $('status').textContent = 'Увійдіть ще раз'; } };
+}
+$('join').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    await mic();
+    const r = await fetch('/join', { method: 'POST', body: JSON.stringify({ name: $('name').value.trim(), car, paint, prev }) });
+    const d = await r.json();
+    if (!r.ok) { loadTaken(); throw new Error(d.error); }
+    id = d.id; try { localStorage.setItem('name', $('name').value); sessionStorage.setItem('id', id); } catch {}
+    prev = id; $('status').style.fontSize = '';
+    $('mycar').replaceChildren(carSVG(car, paint, $('name').value.trim()));
+    show(true); connect();
+    navigator.wakeLock && navigator.wakeLock.request('screen').catch(() => {});
+  } catch (err) {
+    $('status').style.color = '#ff3b53'; $('status').style.fontSize = '20px';
+    $('status').textContent = err.name === 'NotAllowedError' ? 'Дозвольте доступ до мікрофона в браузері' :
+      err.name === 'NotReadableError' ? 'Мікрофон зайнятий іншою програмою. Закрийте її та спробуйте ще раз' : err.message;
+  }
+};
+// після блокування екрана чи дзвінка: відновити мікрофон і не давати екрану гаснути
+function wake() {
+  if (audio) audio.resume();
+  if (id && navigator.wakeLock) navigator.wakeLock.request('screen').catch(() => {});
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+document.addEventListener('pointerdown', () => audio && audio.resume());
+</script></body></html>

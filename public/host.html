@@ -1,0 +1,119 @@
+<!doctype html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Гучні перегони</title><style>
+*{box-sizing:border-box;margin:0}body{background:#0d0b1f;color:#fff;font-family:system-ui,sans-serif;height:100vh;overflow:hidden;display:flex;flex-direction:column;padding:2vh 2vw}
+header{display:flex;justify-content:space-between;font-size:4vh;font-weight:900;color:#ff3b53;text-transform:uppercase}
+main{flex:1;min-height:0;position:relative}
+.view{position:absolute;inset:0;display:none}.on{display:flex}
+#lobby{gap:4vw;align-items:center}#qr{width:min(55vh,40vw);height:min(55vh,40vw);background:#fff}
+#link{margin-top:1vh;font-size:2.2vh;opacity:.7;word-break:break-all;max-width:40vw}
+#names{flex:1;display:flex;flex-wrap:wrap;gap:1vh;align-content:center;max-height:100%;overflow:hidden}
+.chip{border:2px solid;border-radius:99px;padding:.5vh 1.2vw;font-size:2.4vh}
+#track{gap:2vw}
+.col{flex:1;min-width:0;display:flex;flex-direction:column;position:relative;padding-right:12px}
+.col::after{content:"";position:absolute;right:0;top:0;bottom:0;width:12px;background:repeating-conic-gradient(#fff 0 25%,#000 0 50%) 0/12px 12px}
+.lane{flex:1;min-height:0;max-height:10vh;position:relative;width:100%;border-bottom:1px dashed #ffffff22}
+.car{position:absolute;top:0;height:100%;aspect-ratio:132/46;max-width:45%;transition:left .1s linear}
+.car svg,.chip svg{width:100%;height:100%;display:block}
+.chip{width:18vh;height:6.3vh;cursor:pointer}.chip:hover{filter:brightness(.5)}
+#big,#result{align-items:center;justify-content:center;flex-direction:column;text-align:center}
+#big{font-size:38vh;font-weight:900;color:#ffd21f}
+#result h2{font-size:6vh;color:#ffd21f}#podium{display:flex;align-items:flex-end;justify-content:center;width:100%;margin-top:2vh}
+.place{width:30vw;display:flex;flex-direction:column;align-items:center}.place svg{width:100%;height:18vh;display:block}
+.pname{font-size:5.5vh;font-weight:900;white-space:nowrap;margin:.5vh 0}
+.step{width:100%;display:flex;align-items:center;justify-content:center;font-size:9vh;font-weight:900;color:#111;border-radius:12px 12px 0 0}
+.p1 .step{height:27vh;background:#ffd21f}.p2 .step{height:19vh;background:#cfd6e0}.p3 .step{height:13vh;background:#d9894a}
+footer{display:flex;gap:1vw;justify-content:center;min-height:7vh;padding-top:1vh}
+button{font:700 2.8vh system-ui;border:0;border-radius:10px;padding:1vh 2vw;background:#ffd21f;color:#111;cursor:pointer}
+button.alt{background:#2b2850;color:#fff}
+</style></head><body>
+<header><span>Гучні перегони</span><span id="info"></span></header>
+<main>
+ <div class="view" id="lobby"><div><canvas id="qr"></canvas><div id="link"></div></div><div id="names"></div></div>
+ <div class="view" id="track"></div>
+ <div class="view" id="big"></div>
+ <div class="view" id="result"><h2>Переможці перегонів</h2><div id="podium"></div></div>
+</main>
+<footer>
+ <button id="start">▶ Старт</button><button id="again">↻ Ще заїзд</button>
+ <button id="best" class="alt">Наступний заїзд з найкращими</button><button id="clear" class="alt">Очистити гравців</button>
+</footer>
+<script src="/qr.js"></script><script src="/cars.js"></script><script>
+const $ = id => document.getElementById(id);
+const key = new URLSearchParams(location.search).get('key') || '';
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const post = (url, extra) => fetch(url, { method: 'POST', body: JSON.stringify({ key, ...extra }) });
+// звуки відліку, старту й фінішу (вмикаються кнопкою «Старт»)
+let ac, heard = '';
+function beep(freq, at, len) {
+  const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime + at;
+  o.frequency.value = freq; g.gain.setValueAtTime(.3, t); g.gain.exponentialRampToValueAtTime(.001, t + len);
+  o.connect(g).connect(ac.destination); o.start(t); o.stop(t + len);
+}
+function sound(s) {
+  const now = s.phase + (s.phase === 'countdown' ? s.count : '');
+  if (now === heard) return; heard = now;
+  if (!ac) return;
+  if (s.phase === 'countdown') beep(440, 0, .3);
+  if (s.phase === 'racing') beep(880, 0, .8);
+  if (s.phase === 'finished') [523, 659, 784, 1047].forEach((f, i) => beep(f, i * .18, .5));
+}
+$('start').onclick = () => { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); post('/start'); };
+$('again').onclick = () => post('/again', { mode: 'all' });
+$('best').onclick = () => post('/again', { mode: 'best' });
+$('clear').onclick = () => confirm('Видалити всіх гравців?') && post('/clear');
+
+const link = location.origin + '/p';
+$('link').textContent = link;
+(function () {
+  const q = makeQR(link), n = q.getModuleCount(), s = 10, pad = 4, c = $('qr');
+  c.width = c.height = (n + pad * 2) * s;
+  const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.fillStyle = '#000';
+  for (let r = 0; r < n; r++) for (let k = 0; k < n; k++) if (q.isDark(r, k)) x.fillRect((k + pad) * s, (r + pad) * s, s, s);
+})();
+
+const lanes = new Map();
+function render(s) {
+  sound(s);
+  const act = s.players.filter(p => p.active);
+  const view = { lobby: 'lobby', countdown: 'big', racing: 'track', finished: 'result' }[s.phase];
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === view));
+  $('start').hidden = s.phase !== 'lobby'; $('start').disabled = !act.length;
+  $('again').hidden = $('best').hidden = s.phase !== 'finished';
+  $('clear').hidden = s.phase === 'countdown' || s.phase === 'racing';
+  $('info').textContent = s.phase === 'racing' ? s.time + ' с' : 'Гравців: ' + act.length;
+  if (view === 'lobby') $('names').replaceChildren(...act.map(p => { const c = el('div', 'chip'); c.append(carSVG(p.car, p.paint, p.name));
+    c.title = 'Натисніть, щоб видалити'; c.onclick = () => confirm(`Видалити гравця ${p.name}?`) && post('/kick', { pub: p.id }); c.style.opacity = p.online ? 1 : .4; return c; }));
+  if (view === 'big') $('big').textContent = s.count;
+  if (view === 'track') {
+    const ids = act.map(p => p.id).join();
+    if ($('track').dataset.ids !== ids) {
+      $('track').dataset.ids = ids; lanes.clear();
+      // понад 15 учасників - дві колонки, щоб машинки були великими
+      const per = act.length > 15 ? Math.ceil(act.length / 2) : act.length;
+      const cols = [];
+      act.forEach((p, i) => {
+        if (i % per === 0) cols.push(el('div', 'col'));
+        const lane = el('div', 'lane'), car = el('div', 'car');
+        car.append(carSVG(p.car, p.paint, p.name)); lane.append(car); cols[cols.length - 1].append(lane); lanes.set(p.id, car);
+      });
+      // порожні доріжки, щоб обидві колонки були однакові
+      cols.forEach(c => { while (c.children.length < per) c.append(el('div', 'lane')); });
+      $('track').replaceChildren(...cols);
+    }
+    act.forEach(p => { const car = lanes.get(p.id); car.style.left = `calc((100% - ${car.offsetWidth}px) * ${p.pos})`; });
+  }
+  if (view === 'result') {
+    // на п'єдесталі: 2 місце ліворуч, 1 по центру, 3 праворуч
+    $('podium').replaceChildren(...[1, 0, 2].filter(i => s.podium[i]).map(i => {
+      const w = s.podium[i], place = el('div', 'place p' + (i + 1));
+      place.append(carSVG(w.car, w.paint, w.name), el('div', 'pname', w.name), el('div', 'step', String(i + 1)));
+      return place;
+    }));
+    if (!s.podium.length) $('podium').textContent = 'Ніхто не рушив';
+  }
+}
+setInterval(() => fetch('/qr.js', { cache: 'no-store' }).catch(() => {}), 300000); // щоб безкоштовний хостинг не засинав
+const es = new EventSource('/events?key=' + encodeURIComponent(key));
+es.onmessage = e => render(JSON.parse(e.data));
+es.onerror = () => { $('info').textContent = 'Немає зв’язку (перевірте key в адресі)'; };
+</script></body></html>
